@@ -1,0 +1,12 @@
+version: '3.8'
+
+services:
+  trading-bot:
+    build: .
+    container_name: quant_trading_engine
+    restart: always
+    env_file:
+      - .env
+    volumes:
+      - ./paper_wallet.json:/app/paper_wallet.json
+      - ./trades_journal.csv:/app/trades_journal.csv

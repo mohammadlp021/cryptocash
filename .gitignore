@@ -1,0 +1,5 @@
+.env
+__pycache__/
+*.png
+paper_wallet.json
+trades_journal.csv
