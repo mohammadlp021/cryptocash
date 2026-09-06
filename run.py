@@ -5,19 +5,26 @@ import time
 
 print("🚀 در حال راه‌اندازی همه‌جانبه سیستم CryptoCash...", flush=True)
 
-# ۱. اجرای ربات تریدر در یک پردازش مستقل
+# اجرای ربات تریدر و اتصال خروجی به لاگ اصلی
 print("⏳ در حال استارت live_paper_trader.py...", flush=True)
-trader_process = subprocess.Popen([sys.executable, "-u", "live_paper_trader.py"])
+trader_process = subprocess.Popen(
+    [sys.executable, "-u", "live_paper_trader.py"],
+    stdout=sys.stdout,
+    stderr=sys.stderr
+)
 
-# ۲. اجرای ربات تلگرام (اگر فایل main.py دارید)
+# اجرای ربات تلگرام و اتصال خروجی به لاگ اصلی
 if os.path.exists("main.py"):
     print("⏳ در حال استارت ربات تلگرام (main.py)...", flush=True)
-    telegram_process = subprocess.Popen([sys.executable, "-u", "main.py"])
+    telegram_process = subprocess.Popen(
+        [sys.executable, "-u", "main.py"],
+        stdout=sys.stdout,
+        stderr=sys.stderr
+    )
 
 time.sleep(2)
-print("✅ تمام ماژول‌های محاسباتی فعال شدند. ورود به داشبورد وب...", flush=True)
+print("✅ ورود به داشبورد وب...", flush=True)
 
-# ۳. اجرای داشبورد وب در پردازش اصلی سرور
 import dashboard
 port = int(os.environ.get('PORT', 8080))
 dashboard.app.run(host='0.0.0.0', port=port)

@@ -4,3 +4,7 @@ pandas
 numpy
 ccxt
 requests
+python-dotenv
+matplotlib
+python-telegram-bot
+pyTelegramBotAPI
