@@ -1,6 +1,6 @@
-ccxt
+flask
+werkzeug
 pandas
 numpy
+ccxt
 requests
-matplotlib
-python-dotenv
