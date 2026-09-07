@@ -12,7 +12,7 @@ import pandas as pd
 import numpy as np
 import ccxt
 
-# غیرفعال کردن رابط گرافیکی برای رندر چارت روی لینوکس ابری
+# غیرفعال کردن رابط گرافیکی جهت رسم چارت در محیط ابری لینوکس
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -27,29 +27,29 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "YOUR_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "YOUR_CHAT_ID")
 DB_FILE = "crypto_cash.db"
 
-# سبد ۱۰ نماد با نقدشوندگی بالا
+# سبد ۱۰ نماد با نقدشوندگی و عمق بالا
 SYMBOLS = [
     'BTC/USDT', 'ETH/USDT', 'SOL/USDT',
     'LINK/USDT', 'AVAX/USDT', 'NEAR/USDT',
     'SUI/USDT', 'DOGE/USDT', 'XRP/USDT', 'RENDER/USDT'
 ]
 
-# مدیریت ریسک استاندارد
-RISK_PER_TRADE_PCT = 0.015   # ریسک ۱.۵٪ بر اساس ATR
+# پارامترهای مدیریت ریسک منطبق بر قوانین پراپ‌فرم
+RISK_PER_TRADE_PCT = 0.015   # ریسک ۱.۵٪ سرمایه با ATR
 ATR_MULTIPLIER = 2.0         # فاصله حد ضرر داینامیک
 INITIAL_BALANCE = 1000.0
 
 TRADING_ACTIVE = True
 SYSTEM_START_TIME = datetime.now()
 market_radar_cache = {}
-near_miss_memory = {}        # جلوگیری از تکرار هشدار تلگرام روی یک کندل
+near_miss_memory = {}        # جلوگیری از ارسال مکرر هشدار روی یک کندل
 
-# اتصال به صرافی و کلاینت تلگرام
+# کلاینت‌های شبکه
 exchange = ccxt.kucoin({'enableRateLimit': True})
 bot = telebot.TeleBot(TELEGRAM_BOT_TOKEN)
 
 # ==========================================
-# ۲. پایگاه داده SQLite با قابلیت خودترمیمی
+# ۲. پایگاه داده همگام با داشبورد (SQLite)
 # ==========================================
 def get_db():
     conn = sqlite3.connect(DB_FILE, timeout=30.0, check_same_thread=False)
@@ -60,23 +60,41 @@ def init_db():
     conn = get_db()
     cursor = conn.cursor()
     
-    # حل ریشه‌ای ارور no such column: balance با بررسی ساختار جدول قدیمی
-    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='wallet'")
-    if cursor.fetchone():
-        cursor.execute("PRAGMA table_info(wallet)")
-        cols = [row[1] for row in cursor.fetchall()]
-        if 'balance' not in cols:
-            cursor.execute("DROP TABLE wallet")
-            
+    # ساخت جدول wallet با فیلدهای مشترک برای تطابق کامل با dashboard.py
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS wallet (
             id INTEGER PRIMARY KEY,
-            balance REAL
+            cash_balance REAL,
+            balance REAL,
+            trading_enabled INTEGER DEFAULT 1
         )
     ''')
-    cursor.execute('SELECT COUNT(*) FROM wallet')
+    
+    # اطمینان از وجود ستون‌های مورد نیاز داشبورد در صورت وجود جدول قدیمی
+    cursor.execute("PRAGMA table_info(wallet)")
+    cols = [row[1] for row in cursor.fetchall()]
+    if 'cash_balance' not in cols:
+        cursor.execute("ALTER TABLE wallet ADD COLUMN cash_balance REAL DEFAULT 1000.0")
+    if 'balance' not in cols:
+        cursor.execute("ALTER TABLE wallet ADD COLUMN balance REAL DEFAULT 1000.0")
+    if 'trading_enabled' not in cols:
+        cursor.execute("ALTER TABLE wallet ADD COLUMN trading_enabled INTEGER DEFAULT 1")
+
+    # مقداردهی اولیه سطر حساب
+    cursor.execute('SELECT COUNT(*) FROM wallet WHERE id = 1')
     if cursor.fetchone()[0] == 0:
-        cursor.execute('INSERT INTO wallet (id, balance) VALUES (1, ?)', (INITIAL_BALANCE,))
+        cursor.execute('''
+            INSERT INTO wallet (id, cash_balance, balance, trading_enabled)
+            VALUES (1, ?, ?, 1)
+        ''', (INITIAL_BALANCE, INITIAL_BALANCE))
+    else:
+        cursor.execute('''
+            UPDATE wallet SET 
+                cash_balance = COALESCE(cash_balance, balance, 1000.0),
+                balance = COALESCE(balance, cash_balance, 1000.0),
+                trading_enabled = COALESCE(trading_enabled, 1)
+            WHERE id = 1
+        ''')
         
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS positions (
@@ -104,6 +122,7 @@ def init_db():
         )
     ''')
     
+    # جدول ثبت اسنپ‌شات و لاگر NO-TRADE
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS decisions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,13 +179,13 @@ def calculate_atr(df, period=14):
 
 def evaluate_symbol(symbol, fng_index):
     try:
-        # ۱. روند ۴ ساعته
+        # ۱. تشخیص روند کلان ۴ ساعته (EMA 200)
         ohlcv_4h = exchange.fetch_ohlcv(symbol, timeframe='4h', limit=210)
         df_4h = pd.DataFrame(ohlcv_4h, columns=['t', 'o', 'h', 'l', 'c', 'v'])
         df_4h['ema200'] = df_4h['c'].ewm(span=200, adjust=False).mean()
         trend_ok = (df_4h['c'].iloc[-1] > df_4h['ema200'].iloc[-1])
 
-        # ۲. فیلترهای ۱ ساعته
+        # ۲. فیلترهای تایم‌فریم ۱ ساعته
         ohlcv_1h = exchange.fetch_ohlcv(symbol, timeframe='1h', limit=50)
         df_1h = pd.DataFrame(ohlcv_1h, columns=['t', 'o', 'h', 'l', 'c', 'v'])
         df_1h['rsi'] = calculate_rsi(df_1h['c'], 14)
@@ -188,6 +207,7 @@ def evaluate_symbol(symbol, fng_index):
         vol_ok = (vol_ratio >= 1.10)
         sentiment_ok = (fng_index >= 25)
 
+        # محاسبه امتیاز و استخراج فیلترهای رد شده
         score = 0
         failed_filters = []
 
@@ -208,7 +228,7 @@ def evaluate_symbol(symbol, fng_index):
 
         failed_str = ", ".join(failed_filters) if failed_filters else "PERFECT (5/5)"
 
-        # ثبت اسنپ‌شات تصمیم در دیتابیس
+        # ثبت دائمی در جدول decisions
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute('''
@@ -245,11 +265,11 @@ def evaluate_symbol(symbol, fng_index):
         return res
 
     except Exception as e:
-        log_event(f"خطا در تحلیل {symbol}: {e}")
+        log_event(f"خطا در رصد {symbol}: {e}")
         return None
 
 # ==========================================
-# ۴. مدیریت پوزیشن‌ها و خرید و فروش
+# ۴. مدیریت پوزیشن‌ها و بالانس حساب
 # ==========================================
 def execute_buy(symbol, price, atr):
     global TRADING_ACTIVE
@@ -258,12 +278,12 @@ def execute_buy(symbol, price, atr):
 
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute('SELECT balance FROM wallet WHERE id = 1')
-    balance = cursor.fetchone()['balance']
+    cursor.execute('SELECT COALESCE(cash_balance, balance, 1000.0) AS bal FROM wallet WHERE id = 1')
+    balance = cursor.fetchone()['bal']
 
     cursor.execute('SELECT COUNT(*) FROM positions')
     if cursor.fetchone()[0] >= 3:
-        log_event(f"سقف ۳ پوزیشن همزمان پر است. ورود به {symbol} لغو شد.")
+        log_event(f"ظرفیت پوزیشن‌های همزمان پر است. ورود به {symbol} لغو شد.")
         conn.close()
         return
 
@@ -287,7 +307,14 @@ def execute_buy(symbol, price, atr):
         VALUES (?, ?, ?, ?, ?, ?)
     ''', (symbol, price, amount, price, initial_sl, now_str))
 
-    cursor.execute('UPDATE wallet SET balance = balance - ? WHERE id = 1', (total_cost,))
+    # بروزرسانی همزمان cash_balance و balance
+    cursor.execute('''
+        UPDATE wallet SET 
+            cash_balance = cash_balance - ?,
+            balance = balance - ?
+        WHERE id = 1
+    ''', (total_cost, total_cost))
+    
     conn.commit()
     conn.close()
 
@@ -338,7 +365,16 @@ def manage_open_positions():
             now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
             cursor.execute('DELETE FROM positions WHERE symbol = ?', (symbol,))
-            cursor.execute('UPDATE wallet SET balance = balance + ? WHERE id = 1', (amount * current_price,))
+            
+            # بازگرداندن اصل و سود/زیان معامله به هر دو ستون بالانس
+            returned_funds = amount * current_price
+            cursor.execute('''
+                UPDATE wallet SET 
+                    cash_balance = cash_balance + ?,
+                    balance = balance + ?
+                WHERE id = 1
+            ''', (returned_funds, returned_funds))
+            
             cursor.execute('''
                 INSERT INTO trades (symbol, entry_price, exit_price, amount, pnl_dollar, pnl_percent, exit_reason, entry_time, exit_time)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -360,7 +396,7 @@ def manage_open_positions():
     conn.close()
 
 # ==========================================
-# ۵. حلقه اصلی معاملات کوانت
+# ۵. حلقه اصلی تریدینگ کوانت
 # ==========================================
 def trading_core_loop():
     log_event("🚀 هسته الگوریتمی با ۱۰ نماد و لاگر NO-TRADE مستقر شد.")
@@ -380,9 +416,11 @@ def trading_core_loop():
                 failed = res['failed_filters']
                 pct = int((score / 5) * 100)
 
+                # لاگ شفاف NO-TRADE در خروجی ریلوی
                 if score < 5:
                     log_event(f"رصد {sym}: ${price:,.2f} | امتیاز: {score}/5 ({pct}%) | فیلتر ناموفق: {failed}")
 
+                # رهگیری فرصت‌ها: ارسال هشدار Near-Miss (امتیاز ۴ از ۵)
                 hour_key = f"{sym}_{datetime.now().strftime('%Y%m%d_%H')}"
                 if score == 4 and hour_key not in near_miss_memory:
                     near_miss_memory[hour_key] = True
@@ -396,6 +434,7 @@ def trading_core_loop():
                     )
                     send_telegram(alert_txt)
 
+                # اجرای سفارش قطعی در صورت تکمیل ۵ فیلتر
                 if res['full_signal']:
                     conn = get_db()
                     cur = conn.cursor()
@@ -447,10 +486,10 @@ def handle_market_status(message):
     try:
         conn = get_db()
         cur = conn.cursor()
-        cur.execute('SELECT balance FROM wallet WHERE id = 1')
+        cur.execute('SELECT COALESCE(cash_balance, balance, 1000.0) AS bal FROM wallet WHERE id = 1')
         row = cur.fetchone()
         if row:
-            bal = row['balance']
+            bal = row['bal']
         conn.close()
     except Exception as e:
         log_event(f"خطا در خواندن موجودی: {e}")
@@ -545,6 +584,18 @@ def handle_download_excel(message):
 def handle_toggle_trading(message):
     global TRADING_ACTIVE
     TRADING_ACTIVE = not TRADING_ACTIVE
+    status_db = 1 if TRADING_ACTIVE else 0
+    
+    # همگام‌سازی وضعیت سوئیچ با دیتابیس برای مشاهده در داشبورد وب
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute('UPDATE wallet SET trading_enabled = ? WHERE id = 1', (status_db,))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        log_event(f"خطا در ذخیره وضعیت معامله: {e}")
+
     status = "فعال شد 🟢" if TRADING_ACTIVE else "متوقف شد 🔴"
     bot.send_message(message.chat.id, f"⚙️ وضعیت اتوماسیون ترید تغییر کرد: *{status}*", parse_mode="Markdown")
 
