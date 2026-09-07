@@ -12,7 +12,7 @@ import pandas as pd
 import numpy as np
 import ccxt
 
-# غیرفعال کردن رابط گرافیکی جهت رسم چارت در محیط ابری لینوکس
+# غیرفعال کردن رابط گرافیکی برای رسم چارت روی سرور لینوکس ابری
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -21,20 +21,19 @@ import telebot
 from telebot import types
 
 # ==========================================
-# ۱. تنظیمات و متغیرهای محیطی
+# ۱. پیکربندی و متغیرهای محیطی
 # ==========================================
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "YOUR_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "YOUR_CHAT_ID")
 DB_FILE = "crypto_cash.db"
 
-# سبد ۱۰ نماد با نقدشوندگی و عمق بالا
+# سبد ۱۰ نماد با نقدشوندگی بالا
 SYMBOLS = [
     'BTC/USDT', 'ETH/USDT', 'SOL/USDT',
     'LINK/USDT', 'AVAX/USDT', 'NEAR/USDT',
     'SUI/USDT', 'DOGE/USDT', 'XRP/USDT', 'RENDER/USDT'
 ]
 
-# پارامترهای مدیریت ریسک منطبق بر قوانین پراپ‌فرم
 RISK_PER_TRADE_PCT = 0.015   # ریسک ۱.۵٪ سرمایه با ATR
 ATR_MULTIPLIER = 2.0         # فاصله حد ضرر داینامیک
 INITIAL_BALANCE = 1000.0
@@ -42,14 +41,13 @@ INITIAL_BALANCE = 1000.0
 TRADING_ACTIVE = True
 SYSTEM_START_TIME = datetime.now()
 market_radar_cache = {}
-near_miss_memory = {}        # جلوگیری از ارسال مکرر هشدار روی یک کندل
+near_miss_memory = {}
 
-# کلاینت‌های شبکه
 exchange = ccxt.kucoin({'enableRateLimit': True})
 bot = telebot.TeleBot(TELEGRAM_BOT_TOKEN)
 
 # ==========================================
-# ۲. پایگاه داده همگام با داشبورد (SQLite)
+# ۲. پایگاه داده سازگار با داشبورد (SQLite)
 # ==========================================
 def get_db():
     conn = sqlite3.connect(DB_FILE, timeout=30.0, check_same_thread=False)
@@ -60,7 +58,6 @@ def init_db():
     conn = get_db()
     cursor = conn.cursor()
     
-    # ساخت جدول wallet با فیلدهای مشترک برای تطابق کامل با dashboard.py
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS wallet (
             id INTEGER PRIMARY KEY,
@@ -70,7 +67,6 @@ def init_db():
         )
     ''')
     
-    # اطمینان از وجود ستون‌های مورد نیاز داشبورد در صورت وجود جدول قدیمی
     cursor.execute("PRAGMA table_info(wallet)")
     cols = [row[1] for row in cursor.fetchall()]
     if 'cash_balance' not in cols:
@@ -80,7 +76,6 @@ def init_db():
     if 'trading_enabled' not in cols:
         cursor.execute("ALTER TABLE wallet ADD COLUMN trading_enabled INTEGER DEFAULT 1")
 
-    # مقداردهی اولیه سطر حساب
     cursor.execute('SELECT COUNT(*) FROM wallet WHERE id = 1')
     if cursor.fetchone()[0] == 0:
         cursor.execute('''
@@ -122,7 +117,6 @@ def init_db():
         )
     ''')
     
-    # جدول ثبت اسنپ‌شات و لاگر NO-TRADE
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS decisions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,35 +173,34 @@ def calculate_atr(df, period=14):
 
 def evaluate_symbol(symbol, fng_index):
     try:
-        # ۱. تشخیص روند کلان ۴ ساعته (EMA 200)
+        # ۱. روند ماژور ۴ ساعته با EMA200
         ohlcv_4h = exchange.fetch_ohlcv(symbol, timeframe='4h', limit=210)
-        df_4h = pd.DataFrame(ohlcv_4h, columns=['t', 'o', 'h', 'l', 'c', 'v'])
-        df_4h['ema200'] = df_4h['c'].ewm(span=200, adjust=False).mean()
-        trend_ok = (df_4h['c'].iloc[-1] > df_4h['ema200'].iloc[-1])
+        df_4h = pd.DataFrame(ohlcv_4h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        df_4h['ema200'] = df_4h['close'].ewm(span=200, adjust=False).mean()
+        trend_ok = bool(df_4h['close'].iloc[-1] > df_4h['ema200'].iloc[-1])
 
-        # ۲. فیلترهای تایم‌فریم ۱ ساعته
+        # ۲. فیلترهای ۱ ساعته
         ohlcv_1h = exchange.fetch_ohlcv(symbol, timeframe='1h', limit=50)
-        df_1h = pd.DataFrame(ohlcv_1h, columns=['t', 'o', 'h', 'l', 'c', 'v'])
-        df_1h['rsi'] = calculate_rsi(df_1h['c'], 14)
-        df_1h['sma9'] = df_1h['c'].rolling(9).mean()
-        df_1h['sma21'] = df_1h['c'].rolling(21).mean()
-        df_1h['vol_ma20'] = df_1h['v'].rolling(20).mean()
+        df_1h = pd.DataFrame(ohlcv_1h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        df_1h['rsi'] = calculate_rsi(df_1h['close'], 14)
+        df_1h['sma9'] = df_1h['close'].rolling(9).mean()
+        df_1h['sma21'] = df_1h['close'].rolling(21).mean()
+        df_1h['vol_ma20'] = df_1h['volume'].rolling(20).mean()
         df_1h['atr'] = calculate_atr(df_1h, 14)
 
         current_candle = df_1h.iloc[-1]
         prev_candle = df_1h.iloc[-2]
 
-        last_price = float(current_candle['c'])
-        rsi_val = float(current_candle['rsi'])
+        last_price = float(current_candle['close'])
+        rsi_val = float(current_candle['rsi']) if not math.isnan(current_candle['rsi']) else 50.0
         atr_val = float(current_candle['atr']) if not math.isnan(current_candle['atr']) else (last_price * 0.02)
-        vol_ratio = float(current_candle['v'] / (current_candle['vol_ma20'] + 1e-9))
+        vol_ratio = float(current_candle['volume'] / (current_candle['vol_ma20'] + 1e-9))
 
-        rsi_ok = (40.0 <= rsi_val <= 68.0)
-        cross_ok = (prev_candle['sma9'] <= prev_candle['sma21']) and (current_candle['sma9'] > current_candle['sma21'])
-        vol_ok = (vol_ratio >= 1.10)
-        sentiment_ok = (fng_index >= 25)
+        rsi_ok = bool(40.0 <= rsi_val <= 68.0)
+        cross_ok = bool((prev_candle['sma9'] <= prev_candle['sma21']) and (current_candle['sma9'] > current_candle['sma21']))
+        vol_ok = bool(vol_ratio >= 1.10)
+        sentiment_ok = bool(fng_index >= 25)
 
-        # محاسبه امتیاز و استخراج فیلترهای رد شده
         score = 0
         failed_filters = []
 
@@ -228,7 +221,7 @@ def evaluate_symbol(symbol, fng_index):
 
         failed_str = ", ".join(failed_filters) if failed_filters else "PERFECT (5/5)"
 
-        # ثبت دائمی در جدول decisions
+        # ثبت سابقه در پایگاه داده SQLite
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute('''
@@ -259,7 +252,7 @@ def evaluate_symbol(symbol, fng_index):
             'score': score,
             'vol_ratio': round(vol_ratio, 2),
             'failed_filters': failed_str,
-            'full_signal': (score == 5)
+            'full_signal': bool(score == 5)
         }
         market_radar_cache[symbol] = res
         return res
@@ -269,7 +262,7 @@ def evaluate_symbol(symbol, fng_index):
         return None
 
 # ==========================================
-# ۴. مدیریت پوزیشن‌ها و بالانس حساب
+# ۴. مدیریت سفارشات و بالانس
 # ==========================================
 def execute_buy(symbol, price, atr):
     global TRADING_ACTIVE
@@ -283,7 +276,7 @@ def execute_buy(symbol, price, atr):
 
     cursor.execute('SELECT COUNT(*) FROM positions')
     if cursor.fetchone()[0] >= 3:
-        log_event(f"ظرفیت پوزیشن‌های همزمان پر است. ورود به {symbol} لغو شد.")
+        log_event(f"ظرفیت پوزیشن‌ها تکمیل است. خرید {symbol} لغو شد.")
         conn.close()
         return
 
@@ -307,7 +300,6 @@ def execute_buy(symbol, price, atr):
         VALUES (?, ?, ?, ?, ?, ?)
     ''', (symbol, price, amount, price, initial_sl, now_str))
 
-    # بروزرسانی همزمان cash_balance و balance
     cursor.execute('''
         UPDATE wallet SET 
             cash_balance = cash_balance - ?,
@@ -366,7 +358,6 @@ def manage_open_positions():
 
             cursor.execute('DELETE FROM positions WHERE symbol = ?', (symbol,))
             
-            # بازگرداندن اصل و سود/زیان معامله به هر دو ستون بالانس
             returned_funds = amount * current_price
             cursor.execute('''
                 UPDATE wallet SET 
@@ -396,7 +387,7 @@ def manage_open_positions():
     conn.close()
 
 # ==========================================
-# ۵. حلقه اصلی تریدینگ کوانت
+# ۵. حلقه محاسباتی معاملات
 # ==========================================
 def trading_core_loop():
     log_event("🚀 هسته الگوریتمی با ۱۰ نماد و لاگر NO-TRADE مستقر شد.")
@@ -416,11 +407,9 @@ def trading_core_loop():
                 failed = res['failed_filters']
                 pct = int((score / 5) * 100)
 
-                # لاگ شفاف NO-TRADE در خروجی ریلوی
                 if score < 5:
-                    log_event(f"رصد {sym}: ${price:,.2f} | امتیاز: {score}/5 ({pct}%) | فیلتر ناموفق: {failed}")
+                    log_event(f"رصد {sym}: ${price:,.2f} | امتیاز: {score}/5 ({pct}%) | فیلتر مانع: {failed}")
 
-                # رهگیری فرصت‌ها: ارسال هشدار Near-Miss (امتیاز ۴ از ۵)
                 hour_key = f"{sym}_{datetime.now().strftime('%Y%m%d_%H')}"
                 if score == 4 and hour_key not in near_miss_memory:
                     near_miss_memory[hour_key] = True
@@ -434,7 +423,6 @@ def trading_core_loop():
                     )
                     send_telegram(alert_txt)
 
-                # اجرای سفارش قطعی در صورت تکمیل ۵ فیلتر
                 if res['full_signal']:
                     conn = get_db()
                     cur = conn.cursor()
@@ -451,7 +439,7 @@ def trading_core_loop():
         time.sleep(45)
 
 # ==========================================
-# ۶. ربات تلگرام با ۶ دکمه تعاملی
+# ۶. ربات تلگرام با ۶ دکمه
 # ==========================================
 def send_telegram(text):
     try:
@@ -503,10 +491,16 @@ def handle_market_status(message):
         f"────────────────────\n"
         f"*امتیاز آمادگی ورود (Signal Score):*\n"
     )
-    for sym in SYMBOLS:
-        data = market_radar_cache.get(sym)
-        if data:
-            txt += f"• `{sym}`: ${data['price']:,.2f} | *{data['score']}/5* ({data['trend']})\n"
+    
+    # اگر هنوز حلقه اول کامل نشده باشد
+    if not market_radar_cache:
+        txt += "_⏳ در حال جمع‌آوری اولین چرخه دیتا از صرافی کوکوین... لطفا ۳۰ ثانیه دیگر بزنید._"
+    else:
+        for sym in SYMBOLS:
+            data = market_radar_cache.get(sym)
+            if data:
+                txt += f"• `{sym}`: ${data['price']:,.2f} | *{data['score']}/5* ({data['trend']})\n"
+                
     bot.send_message(message.chat.id, txt, parse_mode="Markdown")
 
 @bot.message_handler(func=lambda msg: msg.text == "🎯 پوزیشن‌های فعال")
@@ -539,14 +533,14 @@ def handle_send_charts(message):
     for sym in ['BTC/USDT', 'ETH/USDT', 'SOL/USDT']:
         try:
             ohlcv = exchange.fetch_ohlcv(sym, timeframe='1h', limit=40)
-            df = pd.DataFrame(ohlcv, columns=['t', 'o', 'h', 'l', 'c', 'v'])
-            df['sma9'] = df['c'].rolling(9).mean()
-            df['sma21'] = df['c'].rolling(21).mean()
+            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+            df['sma9'] = df['close'].rolling(9).mean()
+            df['sma21'] = df['close'].rolling(21).mean()
 
             plt.figure(figsize=(8, 4), facecolor='#0B132B')
             ax = plt.axes()
             ax.set_facecolor('#0B132B')
-            plt.plot(df['c'], label='Close Price', color='#48CAE4', linewidth=1.5)
+            plt.plot(df['close'], label='Close Price', color='#48CAE4', linewidth=1.5)
             plt.plot(df['sma9'], label='SMA 9', color='#06D6A0', linestyle='--')
             plt.plot(df['sma21'], label='SMA 21', color='#FFD166', linestyle='--')
             plt.title(f"{sym} - 1H Quant View", color='white', fontsize=12)
@@ -586,7 +580,6 @@ def handle_toggle_trading(message):
     TRADING_ACTIVE = not TRADING_ACTIVE
     status_db = 1 if TRADING_ACTIVE else 0
     
-    # همگام‌سازی وضعیت سوئیچ با دیتابیس برای مشاهده در داشبورد وب
     try:
         conn = get_db()
         cur = conn.cursor()
@@ -613,7 +606,7 @@ def handle_heartbeat(message):
     bot.send_message(message.chat.id, txt, parse_mode="Markdown")
 
 # ==========================================
-# ۷. راه‌اندازی تردهای اجرایی
+# ۷. راه‌اندازی همزمان سرویس‌ها
 # ==========================================
 if __name__ == '__main__':
     init_db()
