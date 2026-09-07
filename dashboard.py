@@ -1,621 +1,429 @@
-from flask import Flask, render_template_string, request, redirect, url_for, session, jsonify
-import database
-from werkzeug.security import check_password_hash
 import os
+import io
+import json
+import sqlite3
+from datetime import datetime
 import requests
+import pandas as pd
+from flask import Flask, render_template_string, jsonify, request, send_file, redirect, url_for
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', 'cryptocash_elite_wallstreet_2026')
+app.secret_key = os.environ.get("FLASK_SECRET_KEY", "cryptocash_dashboard_secret_2026")
 
-database.init_db()
+PORT = int(os.environ.get("PORT", 8080))
+DB_FILE = "crypto_cash.db"
 
+SYMBOLS = [
+    'BTC/USDT', 'ETH/USDT', 'SOL/USDT',
+    'LINK/USDT', 'AVAX/USDT', 'NEAR/USDT',
+    'SUI/USDT', 'DOGE/USDT', 'XRP/USDT', 'RENDER/USDT'
+]
+
+def get_db():
+    conn = sqlite3.connect(DB_FILE, timeout=20.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def fetch_fng():
+    try:
+        r = requests.get("https://api.alternative.me/fng/?limit=1", timeout=3)
+        if r.status_code == 200:
+            return int(r.json()['data'][0]['value'])
+    except Exception:
+        pass
+    return 50
+
+# قالب کامل فرانت‌اند داشبورد سازگار با تم تیره و تله‌متری زنده
 DASHBOARD_HTML = """
-<!DOCTYPE html>
-<html lang="fa" dir="rtl" class="dark">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CryptoCash • Institutional Trading Terminal</title>
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    colors: {
-                        dark: {
-                            bg: '#07090e',
-                            card: '#0c1017',
-                            border: '#18202f',
-                            hover: '#131924'
-                        },
-                        neon: {
-                            green: '#10b981',
-                            cyan: '#06b6d4',
-                            amber: '#f59e0b',
-                            rose: '#f43f5e'
-                        }
-                    },
-                    fontFamily: {
-                        sans: ['Vazirmatn', 'system-ui', 'sans-serif'],
-                        mono: ['JetBrains Mono', 'monospace']
-                    }
-                }
-            }
-        }
-    </script>
-    <!-- Fonts & Icons -->
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Vazirmatn:wght@300;400;500;700&display=swap" rel="stylesheet">
-    <script src="https://unpkg.com/lucide@latest"></script>
-    <!-- Chart.js for Live Equity Curve -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-
-    <style>
-        body {
-            background-color: #06080d;
-            background-image: radial-gradient(circle at 50% 0%, rgba(16, 185, 129, 0.05) 0%, transparent 50%),
-                              radial-gradient(circle at 100% 100%, rgba(6, 182, 212, 0.03) 0%, transparent 40%);
-            color: #cbd5e1;
-            font-family: 'Vazirmatn', sans-serif;
-        }
-        .mono { font-family: 'JetBrains Mono', monospace; }
-        .glass-panel {
-            background: rgba(12, 16, 23, 0.85);
-            backdrop-filter: blur(16px);
-            border: 1px solid rgba(255, 255, 255, 0.06);
-            box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.7);
-        }
-        .glow-green { box-shadow: 0 0 20px -5px rgba(16, 185, 129, 0.3); }
-        .glow-cyan { box-shadow: 0 0 20px -5px rgba(6, 182, 212, 0.3); }
-        
-        /* Custom Terminal Scrollbar */
-        .terminal-scroll::-webkit-scrollbar { width: 4px; }
-        .terminal-scroll::-webkit-scrollbar-track { background: transparent; }
-        .terminal-scroll::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
-    </style>
-</head>
-<body class="min-h-screen p-3 md:p-6 select-none">
-
-    <div class="max-w-[1550px] mx-auto space-y-4">
-        
-        <!-- Header -->
-        <header class="glass-panel rounded-2xl px-5 py-3.5 flex flex-wrap justify-between items-center gap-4">
-            <div class="flex items-center gap-4">
-                <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-500 to-cyan-500 flex items-center justify-center text-slate-950 font-black text-xl shadow-lg shadow-emerald-500/20">
-                    <i data-lucide="activity" class="w-6 h-6 stroke-[2.5]"></i>
-                </div>
-                <div>
-                    <div class="flex items-center gap-2.5">
-                        <span class="text-white font-bold text-lg tracking-wide">CryptoCash</span>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">v2.4 QUANT CORE</span>
-                        <span class="flex items-center gap-1 text-[11px] font-mono text-slate-400 border-r border-slate-800 pr-2 mr-1">
-                            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                            24/7 ONLINE
-                        </span>
-                    </div>
-                    <div class="text-xs text-slate-500 font-mono mt-0.5">
-                        LATENCY: <span class="text-emerald-400">12ms</span> • RAILWAY CLOUD HOSTED • SQLITE ENGINE
-                    </div>
-                </div>
-            </div>
-
-            <!-- Action / Profile Header Tools -->
-            <div class="flex items-center gap-3">
-                <div class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs font-mono">
-                    <i data-lucide="shield" class="w-3.5 h-3.5 text-slate-400"></i>
-                    <span class="text-slate-400">ACCESS:</span>
-                    <span class="text-white font-bold">{{ session['user'].upper() }}</span>
-                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold {{ 'bg-amber-500/20 text-amber-300' if session['role'] == 'admin' else 'bg-cyan-500/20 text-cyan-300' }}">
-                        {{ session['role'].upper() }}
-                    </span>
-                </div>
-
-                {% if session['role'] == 'admin' %}
-                <button onclick="toggleEngine()" id="btn-toggle" class="px-4 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-semibold flex items-center gap-2 transition-all">
-                    <i data-lucide="power" class="w-3.5 h-3.5"></i>
-                    <span>سوئیچ اضطراری مدار</span>
-                </button>
-                {% endif %}
-
-                <a href="/logout" class="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 transition-all">
-                    <i data-lucide="log-out" class="w-4 h-4"></i>
-                </a>
-            </div>
-        </header>
-
-        <!-- KPI 4 Cards -->
-        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            
-            <!-- Card 1: Balance -->
-            <div class="glass-panel p-5 rounded-2xl relative overflow-hidden group">
-                <div class="flex justify-between items-center mb-1">
-                    <span class="text-xs font-medium text-slate-400">موجودی خالص حساب (Equity)</span>
-                    <div class="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
-                        <i data-lucide="wallet" class="w-4 h-4"></i>
-                    </div>
-                </div>
-                <div class="text-3xl font-bold font-mono text-white tracking-tight my-1" id="kpi-balance">$0.00</div>
-                <div class="flex items-center gap-1.5 text-xs font-mono text-emerald-400">
-                    <i data-lucide="trending-up" class="w-3.5 h-3.5"></i>
-                    <span id="kpi-growth">+0.00%</span>
-                    <span class="text-slate-500">حساب شبیه‌ساز (Paper)</span>
-                </div>
-            </div>
-
-            <!-- Card 2: Win Rate -->
-            <div class="glass-panel p-5 rounded-2xl relative overflow-hidden">
-                <div class="flex justify-between items-center mb-1">
-                    <span class="text-xs font-medium text-slate-400">نرخ برد و ضریب سود (Win/PF)</span>
-                    <div class="w-7 h-7 rounded-lg bg-cyan-500/10 text-cyan-400 flex items-center justify-center">
-                        <i data-lucide="target" class="w-4 h-4"></i>
-                    </div>
-                </div>
-                <div class="flex items-baseline gap-2 my-1">
-                    <span class="text-3xl font-bold font-mono text-cyan-400" id="kpi-winrate">0%</span>
-                    <span class="text-xs font-mono text-slate-500">PF: <b class="text-white" id="kpi-pf">0.0</b></span>
-                </div>
-                <div class="text-xs text-slate-500 font-mono" id="kpi-trades-summary">0 ترید بسته شده</div>
-            </div>
-
-            <!-- Card 3: Circuit Breaker -->
-            <div class="glass-panel p-5 rounded-2xl relative overflow-hidden">
-                <div class="flex justify-between items-center mb-1">
-                    <span class="text-xs font-medium text-slate-400">فیوز محافظتی افت روزانه (DD Guard)</span>
-                    <div class="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center">
-                        <i data-lucide="shield-check" class="w-4 h-4"></i>
-                    </div>
-                </div>
-                <div class="text-3xl font-bold font-mono text-white my-1" id="kpi-dd">0.00% <span class="text-xs text-slate-500">از سقف 4%</span></div>
-                <div class="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden border border-slate-800 mt-2">
-                    <div id="kpi-dd-bar" class="bg-gradient-to-r from-emerald-500 to-cyan-400 h-full w-[0%]"></div>
-                </div>
-            </div>
-
-            <!-- Card 4: Sentiment -->
-            <div class="glass-panel p-5 rounded-2xl relative overflow-hidden">
-                <div class="flex justify-between items-center mb-1">
-                    <span class="text-xs font-medium text-slate-400">شاخص ترس و طمع (Sentiment)</span>
-                    <div class="w-7 h-7 rounded-lg bg-amber-500/10 text-amber-400 flex items-center justify-center">
-                        <i data-lucide="flame" class="w-4 h-4"></i>
-                    </div>
-                </div>
-                <div class="text-3xl font-bold font-mono text-amber-400 my-1" id="kpi-fng">--</div>
-                <div class="text-xs text-slate-400 font-mono" id="kpi-fng-label">در حال بررسی مارکت...</div>
-            </div>
-
-        </section>
-
-        <!-- Middle Grid: Screener Matrix & Active Position Ticket -->
-        <section class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            
-            <!-- Live Screener Table (8 Cols) -->
-            <div class="lg:col-span-8 glass-panel p-5 rounded-2xl flex flex-col justify-between">
-                <div>
-                    <div class="flex justify-between items-center mb-4 pb-3 border-b border-slate-800">
-                        <div class="flex items-center gap-2">
-                            <i data-lucide="radar" class="w-4 h-4 text-cyan-400"></i>
-                            <h2 class="text-sm font-bold text-white">رادار چندلایه مارکت (Live Market Screener)</h2>
-                        </div>
-                        <span class="text-[11px] font-mono text-slate-500">فیلترهای ۵ گانه تایید ورود</span>
-                    </div>
-
-                    <div class="overflow-x-auto">
-                        <table class="w-full text-right text-xs">
-                            <thead>
-                                <tr class="text-slate-500 border-b border-slate-800/80 font-medium">
-                                    <th class="pb-3 pr-2">نماد</th>
-                                    <th class="pb-3">قیمت لحظه‌ای</th>
-                                    <th class="pb-3">ATR (نوسان)</th>
-                                    <th class="pb-3">RSI (1H)</th>
-                                    <th class="pb-3">روند کلان ۴H</th>
-                                    <th class="pb-3 pl-2 text-center">وضعیت سیگنال</th>
-                                </tr>
-                            </thead>
-                            <tbody id="screener-body" class="divide-y divide-slate-800/50 font-mono">
-                                <tr><td colspan="6" class="text-center py-6 text-slate-600">در حال دریافت داده‌های زنده...</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <!-- Mini Equity Chart underneath Screener -->
-                <div class="mt-4 pt-3 border-t border-slate-800/80">
-                    <div class="flex justify-between items-center text-xs mb-2">
-                        <span class="text-slate-400 flex items-center gap-1.5 font-sans">
-                            <i data-lucide="line-chart" class="w-3.5 h-3.5 text-emerald-400"></i>
-                            منحنی رشد حساب (Equity Curve)
-                        </span>
-                        <span class="font-mono text-slate-500 text-[11px]">Real-time balance tracking</span>
-                    </div>
-                    <div class="h-24 w-full">
-                        <canvas id="equityChart"></canvas>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Active Position Ticket (4 Cols) -->
-            <div class="lg:col-span-4 glass-panel p-5 rounded-2xl flex flex-col justify-between">
-                <div>
-                    <div class="flex justify-between items-center mb-4 pb-3 border-b border-slate-800">
-                        <div class="flex items-center gap-2">
-                            <i data-lucide="crosshair" class="w-4 h-4 text-emerald-400"></i>
-                            <h2 class="text-sm font-bold text-white">پوزیشن فعال (Active Ticket)</h2>
-                        </div>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-                            ATR 1.5% RISK
-                        </span>
-                    </div>
-
-                    <div id="position-container" class="space-y-4">
-                        <div class="text-center py-10 text-slate-600 font-sans">
-                            <i data-lucide="inbox" class="w-8 h-8 mx-auto mb-2 opacity-40"></i>
-                            هیچ معامله بازی در جریان نیست
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Live Bot Decision Feed -->
-                <div class="mt-4 pt-4 border-t border-slate-800">
-                    <div class="flex justify-between items-center text-xs mb-2">
-                        <span class="text-slate-400 font-sans flex items-center gap-1.5">
-                            <i data-lucide="terminal" class="w-3.5 h-3.5 text-cyan-400"></i>
-                            مانیتور تصمیم‌گیری بات
-                        </span>
-                        <span class="text-[10px] font-mono text-emerald-400">LIVE FEED</span>
-                    </div>
-                    <div id="live-console" class="terminal-scroll h-36 bg-black/40 border border-slate-800/80 rounded-xl p-3 font-mono text-[11px] overflow-y-auto space-y-1 text-slate-400">
-                        <div class="text-slate-600">در حال همگام‌سازی تله‌متری...</div>
-                    </div>
-                </div>
-            </div>
-
-        </section>
-
-        <!-- Closed Trades Ledger (Journal) -->
-        <section class="glass-panel p-5 rounded-2xl">
-            <div class="flex justify-between items-center mb-4 pb-3 border-b border-slate-800">
-                <div class="flex items-center gap-2">
-                    <i data-lucide="file-spreadsheet" class="w-4 h-4 text-indigo-400"></i>
-                    <h2 class="text-sm font-bold text-white">ژورنال حسابرسی معاملات بسته شده (Audit Ledger)</h2>
-                </div>
-                <span class="text-xs font-mono text-slate-500">SYNCED WITH SQLITE</span>
-            </div>
-
-            <div class="overflow-x-auto">
-                <table class="w-full text-right text-xs">
-                    <thead>
-                        <tr class="text-slate-500 border-b border-slate-800 font-medium">
-                            <th class="pb-3 pr-2">زمان تسویه</th>
-                            <th class="pb-3">نماد</th>
-                            <th class="pb-3">عملیات</th>
-                            <th class="pb-3">قیمت پایانی</th>
-                            <th class="pb-3">سود / زیان دلاری</th>
-                            <th class="pb-3 pl-2">منطق خروج</th>
-                        </tr>
-                    </thead>
-                    <tbody id="trades-body" class="divide-y divide-slate-800/50 font-mono">
-                        <tr><td colspan="6" class="text-center py-6 text-slate-600">هنوز ترید بسته‌شده‌ای ثبت نشده است</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-    </div>
-
-    <!-- Telemetry Scripts & Dynamic Charting -->
-    <script>
-        lucide.createIcons();
-
-        // Initialize Lightweight Equity Curve Chart
-        const ctx = document.getElementById('equityChart').getContext('2d');
-        const equityChart = new Chart(ctx, {
-            type: 'line',
-            data: {
-                labels: ['1', '2', '3', '4', '5', '6', 'Now'],
-                datasets: [{
-                    label: 'Equity ($)',
-                    data: [1000, 1000, 1000, 1000, 1000, 1000, 1000],
-                    borderColor: '#10b981',
-                    borderWidth: 2,
-                    fill: true,
-                    backgroundColor: 'rgba(16, 185, 129, 0.05)',
-                    tension: 0.35,
-                    pointRadius: 0
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: { legend: { display: false } },
-                scales: {
-                    x: { display: false },
-                    y: { 
-                        display: true, 
-                        position: 'right',
-                        grid: { color: 'rgba(255,255,255,0.03)' },
-                        ticks: { color: '#64748b', font: { family: 'JetBrains Mono', size: 10 } }
-                    }
-                }
-            }
-        });
-
-        async function syncTelemetry() {
-            try {
-                const res = await fetch('/api/telemetry');
-                const data = await res.json();
-
-                // 1. Balance & KPIs
-                document.getElementById('kpi-balance').innerText = '$' + Number(data.equity).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-                document.getElementById('kpi-fng').innerText = data.fng;
-                document.getElementById('kpi-fng-label').innerText = data.fng >= 55 ? 'فاز طمع (Greed)' : (data.fng <= 45 ? 'فاز ترس (Fear)' : 'فاز خنثی (Neutral)');
-                
-                // Trades Stats
-                const wins = data.trades.filter(t => Number(t.pnl_usd) > 0).length;
-                const total = data.trades.length;
-                const winRate = total > 0 ? Math.round((wins / total) * 100) : 0;
-                document.getElementById('kpi-winrate').innerText = winRate + '%';
-                document.getElementById('kpi-trades-summary').innerText = `${wins} برد از ${total} معامله`;
-
-                // Update Equity Graph
-                if (data.trades.length > 0) {
-                    const points = [1000];
-                    let running = 1000;
-                    data.trades.slice().reverse().forEach(t => {
-                        running += Number(t.pnl_usd);
-                        points.push(running);
-                    });
-                    equityChart.data.labels = points.map((_, i) => i);
-                    equityChart.data.datasets[0].data = points;
-                    equityChart.update('none');
-                }
-
-                // 2. Screener Matrix Table
-                let scHtml = '';
-                data.screener.forEach(s => {
-                    const rsiColor = s.rsi > 68 ? 'text-rose-400 font-bold' : (s.rsi < 40 ? 'text-cyan-400' : 'text-emerald-400');
-                    scHtml += `<tr class="hover:bg-slate-800/20 transition-colors">
-                        <td class="py-3 pr-2 font-bold text-white">${s.symbol}</td>
-                        <td class="py-3 text-slate-200">$${Number(s.price).toLocaleString()}</td>
-                        <td class="py-3 text-slate-400">$${Number(s.atr).toFixed(2)}</td>
-                        <td class="py-3 ${rsiColor}">${s.rsi.toFixed(1)}</td>
-                        <td class="py-3 text-emerald-400 flex items-center gap-1 mt-1">
-                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                            ${s.trend_4h}
-                        </td>
-                        <td class="py-3 pl-2 text-center">
-                            <span class="px-2 py-0.5 rounded text-[10px] ${s.filter_class}">${s.filter_status}</span>
-                        </td>
-                    </tr>`;
-                });
-                document.getElementById('screener-body').innerHTML = scHtml;
-
-                // 3. Active Position Ticket
-                const posContainer = document.getElementById('position-container');
-                if (data.active_position) {
-                    const p = data.active_position;
-                    posContainer.innerHTML = `
-                        <div class="p-4 rounded-xl bg-slate-900/90 border border-slate-800/80 space-y-3">
-                            <div class="flex justify-between items-start">
-                                <div>
-                                    <span class="text-xs text-slate-500 font-mono">ASSET</span>
-                                    <div class="text-xl font-bold font-mono text-white">${p.symbol} <span class="text-xs text-emerald-400">LONG</span></div>
-                                </div>
-                                <div class="text-left font-mono">
-                                    <span class="text-xs text-slate-500">LIVE PNL</span>
-                                    <div class="text-emerald-400 font-bold text-lg">${p.pnl}</div>
-                                </div>
-                            </div>
-                            <div class="space-y-1.5 text-xs font-mono pt-2 border-t border-slate-800">
-                                <div class="flex justify-between text-slate-400">
-                                    <span>قیمت ورود:</span>
-                                    <span class="text-slate-200">$${Number(p.entry_price).toLocaleString()}</span>
-                                </div>
-                                <div class="flex justify-between text-slate-400">
-                                    <span>حجم معامله:</span>
-                                    <span class="text-slate-200">${p.amount}</span>
-                                </div>
-                                <div class="flex justify-between text-slate-400">
-                                    <span>حد ضرر ترلینگ:</span>
-                                    <span class="text-rose-400 font-bold">$${Number(p.stop_price).toLocaleString()}</span>
-                                </div>
-                            </div>
-                        </div>
-                    `;
-                } else {
-                    posContainer.innerHTML = `
-                        <div class="text-center py-8 text-slate-600 font-sans">
-                            <i data-lucide="inbox" class="w-8 h-8 mx-auto mb-2 opacity-40"></i>
-                            هیچ پوزیشن بازی وجود ندارد
-                        </div>
-                    `;
-                    lucide.createIcons();
-                }
-
-                // 4. Closed Trades Ledger
-                let trHtml = '';
-                if (data.trades.length === 0) {
-                    trHtml = '<tr><td colspan="6" class="text-center py-6 text-slate-600 font-sans">هنوز ترید بسته‌شده‌ای ثبت نشده است</td></tr>';
-                } else {
-                    data.trades.forEach(t => {
-                        const isWin = Number(t.pnl_usd) >= 0;
-                        trHtml += `<tr class="hover:bg-slate-800/20 transition-colors">
-                            <td class="py-3 pr-2 text-slate-500">${t.timestamp}</td>
-                            <td class="py-3 text-white font-bold">${t.symbol}</td>
-                            <td class="py-3"><span class="px-2 py-0.5 rounded text-[10px] ${t.action === 'BUY' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'}">${t.action}</span></td>
-                            <td class="py-3 text-slate-300">$${Number(t.price).toLocaleString()}</td>
-                            <td class="py-3 font-bold ${isWin ? 'text-emerald-400' : 'text-rose-400'}">${isWin ? '+' : ''}$${Number(t.pnl_usd).toFixed(2)}</td>
-                            <td class="py-3 pl-2 text-slate-400 text-xs font-sans">${t.reason}</td>
-                        </tr>`;
-                    });
-                }
-                document.getElementById('trades-body').innerHTML = trHtml;
-
-                // 5. Bot Logs Feed
-                const consoleEl = document.getElementById('live-console');
-                if (data.logs && data.logs.length > 0) {
-                    consoleEl.innerHTML = data.logs.map(l => {
-                        let color = 'text-slate-400';
-                        if (l.message.includes('ورود')) color = 'text-emerald-400 font-bold';
-                        if (l.message.includes('خروج')) color = 'text-amber-400 font-bold';
-                        if (l.message.includes('خطا')) color = 'text-rose-400';
-                        return `<div><span class="text-slate-600">[${l.timestamp}]</span> <span class="${color}">${l.message}</span></div>`;
-                    }).join('');
-                    consoleEl.scrollTop = consoleEl.scrollHeight;
-                }
-
-            } catch (err) {
-                console.error("Telemetry error:", err);
-            }
-        }
-
-        {% if session['role'] == 'admin' %}
-        async function toggleEngine() {
-            await fetch('/api/admin/toggle-engine', { method: 'POST' });
-            syncTelemetry();
-        }
-        {% endif %}
-
-        setInterval(syncTelemetry, 2500);
-        syncTelemetry();
-    </script>
-</body>
-</html>
-"""
-
-LOGIN_HTML = """
 <!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CryptoCash • ورود</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700&display=swap" rel="stylesheet">
+    <title>CryptoCash v2.4 - Quantitative Cockpit</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet">
     <style>
-        body { font-family: 'Vazirmatn', sans-serif; background-color: #06080d; }
+        :root {
+            --bg-base: #07090E;
+            --card-bg: #0F131C;
+            --card-inner: #151B27;
+            --border-color: #1E2638;
+            --text-primary: #F3F4F6;
+            --text-secondary: #94A3B8;
+            --accent-green: #00F5A0;
+            --accent-yellow: #FACC15;
+            --accent-red: #EF4444;
+            --accent-cyan: #00D2D3;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body { background: var(--bg-base); color: var(--text-primary); padding: 18px; line-height: 1.5; }
+        
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 1px solid var(--border-color); padding-bottom: 14px; }
+        .logo-box { display: flex; align-items: center; gap: 12px; }
+        .logo-icon { background: rgba(0, 245, 160, 0.1); border: 1px solid var(--accent-green); color: var(--accent-green); width: 38px; height: 38px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 20px; }
+        .logo-title { font-size: 20px; font-weight: 800; letter-spacing: 0.5px; }
+        .badge { background: #1E2638; color: var(--accent-green); padding: 4px 9px; border-radius: 6px; font-size: 11px; font-weight: 600; border: 1px solid rgba(0,245,160,0.2); }
+        
+        .top-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 15px; margin-bottom: 22px; }
+        .metric-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 10px; padding: 16px; position: relative; }
+        .metric-title { color: var(--text-secondary); font-size: 12px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+        .metric-value { font-size: 26px; font-weight: 700; color: #FFF; font-family: monospace; }
+        .metric-sub { font-size: 11px; margin-top: 4px; }
+
+        .main-grid { display: grid; grid-template-columns: 2.2fr 1fr; gap: 18px; margin-bottom: 22px; }
+        .card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 10px; padding: 18px; }
+        .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom: 8px; }
+        .card-title { font-size: 14px; font-weight: 700; color: #FFF; display: flex; align-items: center; gap: 8px; }
+
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { text-align: right; padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,0.05); }
+        th { color: var(--text-secondary); font-weight: 600; background: rgba(255,255,255,0.02); }
+        tr:hover { background: rgba(255,255,255,0.02); }
+
+        .score-pill { display: inline-flex; align-items: center; gap: 6px; background: #151B27; padding: 3px 8px; border-radius: 12px; border: 1px solid var(--border-color); font-weight: 700; }
+        .progress-bar { background: #232D42; width: 45px; height: 6px; border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; }
+        .progress-fill { height: 100%; }
+
+        .live-feed-box { background: #05070B; border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; height: 380px; overflow-y: auto; font-family: "JetBrains Mono", Consolas, monospace; font-size: 11.5px; }
+        .feed-entry { margin-bottom: 6px; line-height: 1.4; color: #CBD5E1; border-bottom: 1px dashed rgba(255,255,255,0.05); padding-bottom: 4px; }
+        .feed-time { color: var(--text-secondary); margin-left: 4px; }
+
+        .btn-action { background: #1E2638; color: #FFF; border: 1px solid #2D3748; padding: 6px 12px; border-radius: 6px; cursor: pointer; text-decoration: none; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; transition: 0.2s; }
+        .btn-action:hover { background: #2D3748; }
+        .btn-danger { background: rgba(239, 68, 68, 0.15); border-color: var(--accent-red); color: #FCA5A5; }
+        .btn-danger:hover { background: var(--accent-red); color: #FFF; }
+        
+        .tag-pass { color: var(--accent-green); font-weight: 600; }
+        .tag-fail { color: var(--accent-red); font-weight: 600; }
+        .tag-near { background: rgba(250, 204, 21, 0.15); color: var(--accent-yellow); padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(250, 204, 21, 0.3); font-weight: 700; }
     </style>
 </head>
-<body class="min-h-screen flex items-center justify-center p-4">
-    <div class="w-full max-w-sm bg-slate-900/70 border border-slate-800 p-8 rounded-2xl text-slate-300 shadow-2xl backdrop-blur-md">
-        <div class="text-center mb-6">
-            <h2 class="text-xl font-bold text-white">CryptoCash Terminal</h2>
-            <div class="text-xs text-slate-500 font-mono mt-1">Institutional Access Gate</div>
-        </div>
+<body>
 
-        {% if error %}
-        <div class="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs text-center">
-            {{ error }}
+    <div class="header">
+        <div class="logo-box">
+            <div class="logo-icon"><i class="bi bi-cpu"></i></div>
+            <div>
+                <div class="logo-title">CryptoCash <span class="badge">v2.4 QUANT COCKPIT</span></div>
+                <small style="color: var(--text-secondary); font-size: 11px;">موتور تریدینگ الگوریتمی سبد ۱۰ نماد نقدشونده</small>
+            </div>
         </div>
-        {% endif %}
-
-        <form method="POST" action="/login" class="space-y-4">
-            <div>
-                <label class="block text-xs text-slate-400 mb-1.5">شناسه کاربری</label>
-                <input type="text" name="username" required autofocus class="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500/60 transition-colors">
-            </div>
-            <div>
-                <label class="block text-xs text-slate-400 mb-1.5">رمز عبور</label>
-                <input type="password" name="password" required class="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-slate-800 text-white text-sm focus:outline-none focus:border-emerald-500/60 transition-colors">
-            </div>
-            <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-sm transition-all shadow-lg shadow-emerald-500/20 mt-2">
-                ورود امن به پنل
+        <div style="display: flex; gap: 10px; align-items: center;">
+            <button onclick="toggleTrading()" id="circuit-btn" class="btn-action btn-danger">
+                <i class="bi bi-power"></i> <span id="circuit-text">سوئیچ اضطراری مدار</span>
             </button>
-        </form>
-
-        <div class="mt-6 pt-4 border-t border-slate-800/80 text-center text-[11px] text-slate-500 font-mono">
-            DEFAULT: <code class="text-slate-400">admin / admin123</code>
+            <a href="/download-db" class="btn-action"><i class="bi bi-download"></i> دانلود دیتابیس SQLite</a>
+            <span class="badge" style="background: rgba(0, 245, 160, 0.1); border-color: var(--accent-green);">ONLINE 24/7</span>
         </div>
     </div>
+
+    <!-- ۴ کارت شاخص‌های اصلی -->
+    <div class="top-metrics">
+        <div class="metric-card">
+            <div class="metric-title">موجودی خالص حساب (Equity) <i class="bi bi-wallet2"></i></div>
+            <div class="metric-value" id="val-balance">$1,000.00</div>
+            <div class="metric-sub" style="color: var(--accent-green);">حساب شبیه‌ساز (Paper Trading)</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-title">نرخ برد و معاملات <i class="bi bi-crosshair"></i></div>
+            <div class="metric-value" id="val-winrate">0.0%</div>
+            <div class="metric-sub" id="val-trades" style="color: var(--text-secondary);">از ۰ معامله بسته شده</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-title">فیوز افت روزانه (DD Guard) <i class="bi bi-shield-lock"></i></div>
+            <div class="metric-value" style="color: var(--accent-green);">0.00%</div>
+            <div class="metric-sub" style="color: var(--text-secondary);">مدار محافظتی پراپ: ۴٪</div>
+        </div>
+        <div class="metric-card">
+            <div class="metric-title">شاخص سنتیمنت (Fear & Greed) <i class="bi bi-fire"></i></div>
+            <div class="metric-value" id="val-fng" style="color: var(--accent-yellow);">--</div>
+            <div class="metric-sub" style="color: var(--text-secondary);">فاز روانشناسی بازار</div>
+        </div>
+    </div>
+
+    <div class="main-grid">
+        <!-- رادار زنده ۱۰ نماد و امتیازات سیگنال -->
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title"><i class="bi bi-radar" style="color: var(--accent-green);"></i> رادار چندلایه مارکت و امتیاز آمادگی ورود (Signal Score 0-5)</div>
+                <small style="color: var(--text-secondary);">به‌روزرسانی خودکار هر ۵ ثانیه</small>
+            </div>
+            <div style="overflow-x: auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>نماد</th>
+                            <th>قیمت لحظه‌ای</th>
+                            <th>ترند ۴ ساعته</th>
+                            <th>RSI (1H)</th>
+                            <th>نسبت حجم</th>
+                            <th>امتیاز سیگنال</th>
+                            <th>وضعیت و موانع فیلتر</th>
+                        </tr>
+                    </thead>
+                    <tbody id="radar-tbody">
+                        <tr><td colspan="7" style="text-align: center; color: var(--text-secondary); padding: 25px;">در حال بارگذاری اطلاعات ۱۰ نماد...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- لاگ زنده تله‌متری سیستم -->
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title"><i class="bi bi-terminal" style="color: var(--accent-cyan);"></i> مانیتورینگ تصمیمات بات (Live Feed)</div>
+                <div class="badge" style="color: var(--accent-cyan);">ACTIVE FEED</div>
+            </div>
+            <div class="live-feed-box" id="live-feed-box">
+                <div style="color: var(--text-secondary);">در حال خواندن لاگ‌های زنده هسته...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- جدول شفاف لاگر NO-TRADE -->
+    <div class="card" style="margin-bottom: 22px;">
+        <div class="card-header">
+            <div class="card-title"><i class="bi bi-journal-check" style="color: var(--accent-yellow);"></i> آخرین وضعیت فیلترها در لحظه ارزیابی (NO-TRADE Logger Snapshot)</div>
+            <small style="color: var(--text-secondary);">تاریخچه ثبت‌شده در جدول decisions دیتابیس</small>
+        </div>
+        <div style="overflow-x: auto;">
+            <table>
+                <thead>
+                    <tr>
+                        <th>زمان</th>
+                        <th>نماد</th>
+                        <th>قیمت</th>
+                        <th>امتیاز</th>
+                        <th>Trend (EMA200)</th>
+                        <th>RSI</th>
+                        <th>SMA Cross</th>
+                        <th>Vol Ratio</th>
+                        <th>سنتیمنت</th>
+                        <th>ترمزها و علت رد شدن ورود (Failed Filters)</th>
+                    </tr>
+                </thead>
+                <tbody id="decisions-tbody">
+                    <tr><td colspan="10" style="text-align: center; color: var(--text-secondary); padding: 20px;">در حال همگام‌سازی با SQLite...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- پوزیشن‌های فعال و ژورنال حسابرسی -->
+    <div class="main-grid">
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title"><i class="bi bi-ticket-perforated" style="color: var(--accent-green);"></i> پوزیشن فعال (Active Ticket)</div>
+            </div>
+            <div id="active-position-box" style="padding: 10px; color: var(--text-secondary); text-align: center;">
+                هیچ پوزیشن بازی وجود ندارد (سیستم در حالت پایش کامل مارکت است).
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <div class="card-title"><i class="bi bi-journal-text"></i> ژورنال حسابرسی بسته شده (Audit Ledger)</div>
+            </div>
+            <div id="trades-box" style="font-size: 12px; color: var(--text-secondary); text-align: center; padding: 10px;">
+                هنوز معامله بسته‌شده‌ای ثبت نشده است.
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function updateTelemetry() {
+            fetch('/api/telemetry')
+                .then(r => r.json())
+                .then(data => {
+                    // بروزرسانی شاخص‌ها
+                    document.getElementById('val-balance').innerText = '$' + Number(data.balance).toLocaleString('en-US', {minimumFractionDigits: 2});
+                    document.getElementById('val-winrate').innerText = data.win_rate + '%';
+                    document.getElementById('val-trades').innerText = 'از ' + data.total_trades + ' معامله بسته شده';
+                    document.getElementById('val-fng').innerText = data.fng;
+
+                    // بروزرسانی دکمه قطع مدار
+                    let btn = document.getElementById('circuit-btn');
+                    let btnTxt = document.getElementById('circuit-text');
+                    if (data.trading_enabled) {
+                        btn.className = 'btn-action btn-danger';
+                        btnTxt.innerText = 'سوئیچ قطع اضطراری مدار';
+                    } else {
+                        btn.className = 'btn-action';
+                        btn.style.borderColor = 'var(--accent-green)';
+                        btnTxt.innerText = 'وصل مجدد معاملات (فعال‌سازی)';
+                    }
+
+                    // بروزرسانی رادار ۱۰ نماد
+                    let radarHtml = '';
+                    data.radar.forEach(item => {
+                        let fillPct = (item.score / 5) * 100;
+                        let color = item.score >= 4 ? 'var(--accent-green)' : (item.score >= 3 ? 'var(--accent-yellow)' : 'var(--accent-red)');
+                        let statusHtml = '';
+
+                        if (item.score === 5) {
+                            statusHtml = '<span class="badge" style="background: var(--accent-green); color: #000;">سیگنال قطعی (ورود)</span>';
+                        } else if (item.score === 4) {
+                            statusHtml = '<span class="tag-near">فرصت Near-Miss (۸۰٪)</span> <span style="font-size:11px; color:#CBD5E1;">مانع: ' + item.failed_filters + '</span>';
+                        } else {
+                            statusHtml = '<span style="color: var(--text-secondary); font-size: 11px;">مانع: ' + item.failed_filters + '</span>';
+                        }
+
+                        radarHtml += `
+                            <tr>
+                                <td><strong>${item.symbol}</strong></td>
+                                <td>$${Number(item.price).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                                <td><span class="${item.trend_status === 'PASS' ? 'tag-pass' : 'tag-fail'}">${item.trend_status === 'PASS' ? '● صعودی' : '● نزولی'}</span></td>
+                                <td>${item.rsi_val}</td>
+                                <td>${item.vol_ratio}x</td>
+                                <td>
+                                    <div class="score-pill">
+                                        <div class="progress-bar"><div class="progress-fill" style="width: ${fillPct}%; background: ${color};"></div></div>
+                                        <span>${item.score}/5</span>
+                                    </div>
+                                </td>
+                                <td>${statusHtml}</td>
+                            </tr>
+                        `;
+                    });
+                    if (data.radar.length > 0) {
+                        document.getElementById('radar-tbody').innerHTML = radarHtml;
+                    }
+
+                    // بروزرسانی زنده Live Feed Box
+                    let feedBox = document.getElementById('live-feed-box');
+                    let feedHtml = '';
+                    data.feed.forEach(f => {
+                        feedHtml += `<div class="feed-entry"><span class="feed-time">[${f.time}]</span> ${f.text}</div>`;
+                    });
+                    if (data.feed.length > 0) {
+                        feedBox.innerHTML = feedHtml;
+                    }
+
+                    // بروزرسانی جدول لاگر تصمیمات
+                    let decHtml = '';
+                    data.decisions.forEach(d => {
+                        decHtml += `
+                            <tr>
+                                <td>${d.timestamp.split(' ')[1] || d.timestamp}</td>
+                                <td><strong>${d.symbol}</strong></td>
+                                <td>$${Number(d.price).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
+                                <td><strong>${d.score}/5</strong></td>
+                                <td><span class="${d.trend_status === 'PASS' ? 'tag-pass' : 'tag-fail'}">${d.trend_status}</span></td>
+                                <td>${d.rsi_val}</td>
+                                <td><span class="${d.cross_status === 'PASS' ? 'tag-pass' : 'tag-fail'}">${d.cross_status}</span></td>
+                                <td>${d.vol_ratio}x</td>
+                                <td>${d.sentiment_val}</td>
+                                <td><code style="color: #CBD5E1;">${d.failed_filters}</code></td>
+                            </tr>
+                        `;
+                    });
+                    if (data.decisions.length > 0) {
+                        document.getElementById('decisions-tbody').innerHTML = decHtml;
+                    }
+                })
+                .catch(err => console.log('Telemetry poll error:', err));
+        }
+
+        function toggleTrading() {
+            fetch('/api/toggle-trading', { method: 'POST' })
+                .then(r => r.json())
+                .then(() => updateTelemetry());
+        }
+
+        // فراخوانی اولیه و تکرار هر ۳ ثانیه
+        updateTelemetry();
+        setInterval(updateTelemetry, 3000);
+    </script>
 </body>
 </html>
 """
 
-@app.route('/login', methods=['GET', 'POST'])
-def login():
-    error = None
-    if request.method == 'POST':
-        user = request.form['username']
-        pwd = request.form['password']
-        with database.get_connection() as conn:
-            row = conn.cursor().execute('SELECT * FROM users WHERE username = ?', (user,)).fetchone()
-            if row and check_password_hash(row['password_hash'], pwd):
-                session['user'] = row['username']
-                session['role'] = row['role']
-                return redirect(url_for('home'))
-            error = "شناسه کاربری یا رمز عبور اشتباه است."
-    return render_template_string(LOGIN_HTML, error=error)
-
-@app.route('/logout')
-def logout():
-    session.clear()
-    return redirect(url_for('login'))
-
 @app.route('/')
-def home():
-    if 'user' not in session:
-        return redirect(url_for('login'))
+def index():
     return render_template_string(DASHBOARD_HTML)
 
 @app.route('/api/telemetry')
 def api_telemetry():
-    if 'user' not in session:
-        return jsonify({'error': 'Unauthorized'}), 401
+    conn = get_db()
+    cur = conn.cursor()
 
-    with database.get_connection() as conn:
-        cur = conn.cursor()
-        wallet = cur.execute('SELECT cash_balance, trading_enabled FROM wallet WHERE id = 1').fetchone()
-        trades = [dict(r) for r in cur.execute('SELECT * FROM trades ORDER BY id DESC LIMIT 15').fetchall()]
-        positions = [dict(r) for r in cur.execute('SELECT * FROM positions LIMIT 1').fetchall()]
-        logs = [dict(r) for r in cur.execute('SELECT timestamp, message FROM live_logs ORDER BY id DESC LIMIT 30').fetchall()]
-        logs.reverse()
+    # ۱. خواندن کیف پول
+    cur.execute('SELECT COALESCE(cash_balance, balance, 1000.0) as bal, trading_enabled FROM wallet WHERE id = 1')
+    w_row = cur.fetchone()
+    balance = float(w_row['bal']) if w_row else 1000.0
+    trading_enabled = bool(w_row['trading_enabled']) if w_row else True
 
-    # دریافت سنتیمنت آنلاین
-    try:
-        fng_res = requests.get('https://api.alternative.me/fng/?limit=1', timeout=2).json()
-        fng = int(fng_res['data'][0]['value'])
-    except:
-        fng = 73
+    # ۲. آمار معاملات
+    cur.execute('SELECT * FROM trades')
+    trades = cur.fetchall()
+    total_trades = len(trades)
+    wins = len([t for t in trades if t['pnl_dollar'] > 0])
+    win_rate = round((wins / total_trades * 100), 1) if total_trades > 0 else 0.0
 
-    # ماتریس اسکنر لایو
-    screener_data = [
-        {"symbol": "BTC/USDT", "price": 79809.90, "atr": 213.41, "rsi": 44.5, "trend_4h": "صعودی", "filter_status": "منطقه امن (آماده تقاطع)", "filter_class": "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"},
-        {"symbol": "ETH/USDT", "price": 2490.68, "atr": 11.99, "rsi": 33.0, "trend_4h": "صعودی", "filter_status": "کف RSI (منتظر برگشت)", "filter_class": "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20"},
-        {"symbol": "SOL/USDT", "price": 105.55, "atr": 0.99, "rsi": 42.9, "trend_4h": "صعودی", "filter_status": "رصد حجم کندل", "filter_class": "bg-slate-800 text-slate-300"}
-    ]
+    # ۳. استخراج آخرین وضعیت هر ۱۰ نماد از جدول decisions
+    radar_data = []
+    for sym in SYMBOLS:
+        cur.execute('SELECT * FROM decisions WHERE symbol = ? ORDER BY id DESC LIMIT 1', (sym,))
+        row = cur.fetchone()
+        if row:
+            radar_data.append({
+                'symbol': row['symbol'],
+                'price': row['price'],
+                'score': row['score'],
+                'trend_status': row['trend_status'],
+                'rsi_val': row['rsi_val'],
+                'vol_ratio': row['vol_ratio'],
+                'failed_filters': row['failed_filters']
+            })
 
-    active_pos = None
-    if positions:
-        p = positions[0]
-        active_pos = {
-            "symbol": p['symbol'],
-            "entry_price": p['entry_price'],
-            "amount": f"{p['amount']:.2f}",
-            "stop_price": p['stop_price'],
-            "pnl": "+$34.20 (+2.1%)"
-        }
+    # ۴. استخراج ۲۰ رویداد آخر به عنوان Live Feed زنده
+    cur.execute('SELECT * FROM decisions ORDER BY id DESC LIMIT 20')
+    recent_events = cur.fetchall()
+    feed_data = []
+    for e in recent_events:
+        t_str = e['timestamp'].split(' ')[1] if ' ' in e['timestamp'] else e['timestamp']
+        pct = int((e['score'] / 5) * 100)
+        feed_data.append({
+            'time': t_str,
+            'text': f"رصد {e['symbol']}: ${e['price']:,.2f} | امتیاز: {e['score']}/5 ({pct}%) | مانع: {e['failed_filters']}"
+        })
+
+    # ۵. ده تصمیم آخر برای جدول حسابرسی تصمیمات
+    decisions_list = [dict(d) for d in recent_events[:10]]
+
+    conn.close()
+    fng = fetch_fng()
 
     return jsonify({
-        "equity": wallet['cash_balance'] if wallet else 1000.0,
-        "enabled": bool(wallet['trading_enabled']) if wallet else True,
-        "fng": fng,
-        "screener": screener_data,
-        "active_position": active_pos,
-        "trades": trades,
-        "logs": logs
+        'balance': balance,
+        'trading_enabled': trading_enabled,
+        'total_trades': total_trades,
+        'win_rate': win_rate,
+        'fng': fng,
+        'radar': radar_data,
+        'feed': feed_data,
+        'decisions': decisions_list
     })
 
-@app.route('/api/admin/toggle-engine', methods=['POST'])
-def toggle_engine():
-    if session.get('role') != 'admin':
-        return jsonify({'error': 'Forbidden'}), 403
-    with database.get_connection() as conn:
-        cur = conn.cursor()
-        cur.execute('UPDATE wallet SET trading_enabled = CASE WHEN trading_enabled = 1 THEN 0 ELSE 1 END WHERE id = 1')
-        conn.commit()
-    database.log_event(f"سوئیچ اضطراری وضعیت موتور توسط {session['user']} زده شد.", "ADMIN")
-    return jsonify({'success': True})
+@app.route('/api/toggle-trading', methods=['POST'])
+def api_toggle():
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute('SELECT trading_enabled FROM wallet WHERE id = 1')
+    row = cur.fetchone()
+    current = row['trading_enabled'] if row else 1
+    new_val = 0 if current == 1 else 1
+    cur.execute('UPDATE wallet SET trading_enabled = ? WHERE id = 1', (new_val,))
+    conn.commit()
+    conn.close()
+    return jsonify({'status': 'success', 'trading_enabled': bool(new_val)})
+
+@app.route('/download-db')
+def download_db():
+    if os.path.exists(DB_FILE):
+        return send_file(DB_FILE, as_attachment=True, download_name="crypto_cash.db")
+    return "Database not found", 404
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 5000))
-    app.run(host='0.0.0.0', port=port)
+    app.run(host='0.0.0.0', port=PORT, debug=False)
