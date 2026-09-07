@@ -12,7 +12,6 @@ import pandas as pd
 import numpy as np
 import ccxt
 
-# غیرفعال کردن رابط گرافیکی برای رسم چارت روی سرور لینوکس ابری
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -27,15 +26,14 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "YOUR_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "YOUR_CHAT_ID")
 DB_FILE = "crypto_cash.db"
 
-# سبد ۱۰ نماد با نقدشوندگی بالا
 SYMBOLS = [
     'BTC/USDT', 'ETH/USDT', 'SOL/USDT',
     'LINK/USDT', 'AVAX/USDT', 'NEAR/USDT',
     'SUI/USDT', 'DOGE/USDT', 'XRP/USDT', 'RENDER/USDT'
 ]
 
-RISK_PER_TRADE_PCT = 0.015   # ریسک ۱.۵٪ سرمایه با ATR
-ATR_MULTIPLIER = 2.0         # فاصله حد ضرر داینامیک
+RISK_PER_TRADE_PCT = 0.015
+ATR_MULTIPLIER = 2.0
 INITIAL_BALANCE = 1000.0
 
 TRADING_ACTIVE = True
@@ -47,7 +45,7 @@ exchange = ccxt.kucoin({'enableRateLimit': True})
 bot = telebot.TeleBot(TELEGRAM_BOT_TOKEN)
 
 # ==========================================
-# ۲. پایگاه داده سازگار با داشبورد (SQLite)
+# ۲. دیتابیس SQLite هماهنگ با داشبورد
 # ==========================================
 def get_db():
     conn = sqlite3.connect(DB_FILE, timeout=30.0, check_same_thread=False)
@@ -142,14 +140,13 @@ def log_event(text):
     print(f"[{now_str}] {text}", flush=True)
 
 # ==========================================
-# ۳. اندیکاتورها و استراتژی ۵ فیلتره
+# ۳. محاسبات استراتژی ۵ فیلتره
 # ==========================================
 def fetch_fear_and_greed():
     try:
         r = requests.get("https://api.alternative.me/fng/?limit=1", timeout=5)
         if r.status_code == 200:
-            data = r.json()
-            return int(data['data'][0]['value'])
+            return int(r.json()['data'][0]['value'])
     except Exception:
         pass
     return 50
@@ -173,13 +170,11 @@ def calculate_atr(df, period=14):
 
 def evaluate_symbol(symbol, fng_index):
     try:
-        # ۱. روند ماژور ۴ ساعته با EMA200
         ohlcv_4h = exchange.fetch_ohlcv(symbol, timeframe='4h', limit=210)
         df_4h = pd.DataFrame(ohlcv_4h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
         df_4h['ema200'] = df_4h['close'].ewm(span=200, adjust=False).mean()
         trend_ok = bool(df_4h['close'].iloc[-1] > df_4h['ema200'].iloc[-1])
 
-        # ۲. فیلترهای ۱ ساعته
         ohlcv_1h = exchange.fetch_ohlcv(symbol, timeframe='1h', limit=50)
         df_1h = pd.DataFrame(ohlcv_1h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
         df_1h['rsi'] = calculate_rsi(df_1h['close'], 14)
@@ -221,7 +216,6 @@ def evaluate_symbol(symbol, fng_index):
 
         failed_str = ", ".join(failed_filters) if failed_filters else "PERFECT (5/5)"
 
-        # ثبت سابقه در پایگاه داده SQLite
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute('''
@@ -262,7 +256,7 @@ def evaluate_symbol(symbol, fng_index):
         return None
 
 # ==========================================
-# ۴. مدیریت سفارشات و بالانس
+# ۴. مدیریت سفارشات
 # ==========================================
 def execute_buy(symbol, price, atr):
     global TRADING_ACTIVE
@@ -387,7 +381,7 @@ def manage_open_positions():
     conn.close()
 
 # ==========================================
-# ۵. حلقه محاسباتی معاملات
+# ۵. حلقه اصلی معاملات
 # ==========================================
 def trading_core_loop():
     log_event("🚀 هسته الگوریتمی با ۱۰ نماد و لاگر NO-TRADE مستقر شد.")
@@ -439,13 +433,13 @@ def trading_core_loop():
         time.sleep(45)
 
 # ==========================================
-# ۶. ربات تلگرام با ۶ دکمه
+# ۶. ربات تلگرام با قابلیت Reconnect خودکار
 # ==========================================
 def send_telegram(text):
     try:
         bot.send_message(TELEGRAM_CHAT_ID, text, parse_mode="Markdown")
     except Exception as e:
-        print(f"Telegram Error: {e}", flush=True)
+        print(f"Telegram Send Warning: {e}", flush=True)
 
 def get_main_keyboard():
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
@@ -492,9 +486,8 @@ def handle_market_status(message):
         f"*امتیاز آمادگی ورود (Signal Score):*\n"
     )
     
-    # اگر هنوز حلقه اول کامل نشده باشد
     if not market_radar_cache:
-        txt += "_⏳ در حال جمع‌آوری اولین چرخه دیتا از صرافی کوکوین... لطفا ۳۰ ثانیه دیگر بزنید._"
+        txt += "_⏳ در حال دریافت دیتا از صرافی کوکوین... لطفا ۳۰ ثانیه دیگر بزنید._"
     else:
         for sym in SYMBOLS:
             data = market_radar_cache.get(sym)
@@ -606,7 +599,7 @@ def handle_heartbeat(message):
     bot.send_message(message.chat.id, txt, parse_mode="Markdown")
 
 # ==========================================
-# ۷. راه‌اندازی همزمان سرویس‌ها
+# ۷. راه‌اندازی و مانیتورینگ تردهای پس‌زمینه
 # ==========================================
 if __name__ == '__main__':
     init_db()
@@ -614,15 +607,17 @@ if __name__ == '__main__':
     trade_thread = threading.Thread(target=trading_core_loop, daemon=True)
     trade_thread.start()
 
-    def start_telegram():
-        try:
-            bot.delete_webhook(drop_pending_updates=True)
-            log_event("✅ تلگرام با ۶ دکمه آماده به کار شد.")
-            bot.infinity_polling(skip_pending=True, timeout=20)
-        except Exception as e:
-            log_event(f"خطای تلگرام: {e}")
+    def start_telegram_service():
+        log_event("✅ سرویس تلگرام راه‌اندازی شد.")
+        while True:
+            try:
+                bot.delete_webhook(drop_pending_updates=True)
+                bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20)
+            except Exception as e:
+                log_event(f"⚠️ تداخل موقت در تلگرام (تلاش مجدد در ۸ ثانیه): {e}")
+                time.sleep(8)
 
-    tg_thread = threading.Thread(target=start_telegram, daemon=True)
+    tg_thread = threading.Thread(target=start_telegram_service, daemon=True)
     tg_thread.start()
 
     log_event("🟢 هسته مرکزی CryptoCash فعال و پایدار باقی ماند.")
