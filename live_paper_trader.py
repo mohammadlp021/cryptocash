@@ -12,7 +12,7 @@ import pandas as pd
 import numpy as np
 import ccxt
 
-# غیرفعال کردن رابط گرافیکی برای رندر چارت روی سرور لینوکس ابری
+# غیرفعال کردن رابط گرافیکی برای رندر چارت روی لینوکس ابری
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -34,7 +34,7 @@ SYMBOLS = [
     'SUI/USDT', 'DOGE/USDT', 'XRP/USDT', 'RENDER/USDT'
 ]
 
-# پارامترهای مدیریت ریسک منطبق بر اصول پراپ‌فرم
+# مدیریت ریسک استاندارد
 RISK_PER_TRADE_PCT = 0.015   # ریسک ۱.۵٪ بر اساس ATR
 ATR_MULTIPLIER = 2.0         # فاصله حد ضرر داینامیک
 INITIAL_BALANCE = 1000.0
@@ -42,14 +42,14 @@ INITIAL_BALANCE = 1000.0
 TRADING_ACTIVE = True
 SYSTEM_START_TIME = datetime.now()
 market_radar_cache = {}
-near_miss_memory = {}        # جلوگیری از اسپم هشدار تلگرام روی یک کندل
+near_miss_memory = {}        # جلوگیری از تکرار هشدار تلگرام روی یک کندل
 
-# کلاینت‌های اتصال
+# اتصال به صرافی و کلاینت تلگرام
 exchange = ccxt.kucoin({'enableRateLimit': True})
 bot = telebot.TeleBot(TELEGRAM_BOT_TOKEN)
 
 # ==========================================
-# ۲. پایگاه داده SQLite
+# ۲. پایگاه داده SQLite با قابلیت خودترمیمی
 # ==========================================
 def get_db():
     conn = sqlite3.connect(DB_FILE, timeout=30.0, check_same_thread=False)
@@ -60,7 +60,14 @@ def init_db():
     conn = get_db()
     cursor = conn.cursor()
     
-    # کیف پول
+    # حل ریشه‌ای ارور no such column: balance با بررسی ساختار جدول قدیمی
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='wallet'")
+    if cursor.fetchone():
+        cursor.execute("PRAGMA table_info(wallet)")
+        cols = [row[1] for row in cursor.fetchall()]
+        if 'balance' not in cols:
+            cursor.execute("DROP TABLE wallet")
+            
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS wallet (
             id INTEGER PRIMARY KEY,
@@ -71,7 +78,6 @@ def init_db():
     if cursor.fetchone()[0] == 0:
         cursor.execute('INSERT INTO wallet (id, balance) VALUES (1, ?)', (INITIAL_BALANCE,))
         
-    # پوزیشن‌های باز
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS positions (
             symbol TEXT PRIMARY KEY,
@@ -83,7 +89,6 @@ def init_db():
         )
     ''')
     
-    # ژورنال معاملات بسته شده
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS trades (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,7 +104,6 @@ def init_db():
         )
     ''')
     
-    # جدول ثبت اسنپ‌شات و لاگر NO-TRADE
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS decisions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -156,7 +160,7 @@ def calculate_atr(df, period=14):
 
 def evaluate_symbol(symbol, fng_index):
     try:
-        # ۱. روند ماژور ۴ ساعته با EMA200
+        # ۱. روند ۴ ساعته
         ohlcv_4h = exchange.fetch_ohlcv(symbol, timeframe='4h', limit=210)
         df_4h = pd.DataFrame(ohlcv_4h, columns=['t', 'o', 'h', 'l', 'c', 'v'])
         df_4h['ema200'] = df_4h['c'].ewm(span=200, adjust=False).mean()
@@ -184,7 +188,6 @@ def evaluate_symbol(symbol, fng_index):
         vol_ok = (vol_ratio >= 1.10)
         sentiment_ok = (fng_index >= 25)
 
-        # محاسبه امتیاز از ۵
         score = 0
         failed_filters = []
 
@@ -205,7 +208,7 @@ def evaluate_symbol(symbol, fng_index):
 
         failed_str = ", ".join(failed_filters) if failed_filters else "PERFECT (5/5)"
 
-        # ثبت دائمی در دیتابیس برای استفاده داشبورد و حسابرسی
+        # ثبت اسنپ‌شات تصمیم در دیتابیس
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute('''
@@ -260,7 +263,7 @@ def execute_buy(symbol, price, atr):
 
     cursor.execute('SELECT COUNT(*) FROM positions')
     if cursor.fetchone()[0] >= 3:
-        log_event(f"سقف ۳ پوزیشن فعال پر است. ورود به {symbol} انجام نشد.")
+        log_event(f"سقف ۳ پوزیشن همزمان پر است. ورود به {symbol} لغو شد.")
         conn.close()
         return
 
@@ -357,7 +360,7 @@ def manage_open_positions():
     conn.close()
 
 # ==========================================
-# ۵. حلقه اصلی تریدینگ کوانت
+# ۵. حلقه اصلی معاملات کوانت
 # ==========================================
 def trading_core_loop():
     log_event("🚀 هسته الگوریتمی با ۱۰ نماد و لاگر NO-TRADE مستقر شد.")
@@ -377,11 +380,9 @@ def trading_core_loop():
                 failed = res['failed_filters']
                 pct = int((score / 5) * 100)
 
-                # چاپ لاگ شفاف NO-TRADE در خروجی کنسول ریلوی
                 if score < 5:
                     log_event(f"رصد {sym}: ${price:,.2f} | امتیاز: {score}/5 ({pct}%) | فیلتر ناموفق: {failed}")
 
-                # رهگیری فرصت‌ها: ارسال آلرت Near-Miss (امتیاز ۴ از ۵) به تلگرام
                 hour_key = f"{sym}_{datetime.now().strftime('%Y%m%d_%H')}"
                 if score == 4 and hour_key not in near_miss_memory:
                     near_miss_memory[hour_key] = True
@@ -395,7 +396,6 @@ def trading_core_loop():
                     )
                     send_telegram(alert_txt)
 
-                # اجرای سفارش قطعی در صورت پاس شدن همه ۵ فیلتر
                 if res['full_signal']:
                     conn = get_db()
                     cur = conn.cursor()
@@ -412,7 +412,7 @@ def trading_core_loop():
         time.sleep(45)
 
 # ==========================================
-# ۶. ربات تلگرام با ۶ دکمه
+# ۶. ربات تلگرام با ۶ دکمه تعاملی
 # ==========================================
 def send_telegram(text):
     try:
@@ -443,11 +443,17 @@ def handle_start(message):
 @bot.message_handler(func=lambda msg: msg.text == "📊 وضعیت بازار")
 def handle_market_status(message):
     fng = fetch_fear_and_greed()
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute('SELECT balance FROM wallet WHERE id = 1')
-    bal = cur.fetchone()['balance']
-    conn.close()
+    bal = 1000.0
+    try:
+        conn = get_db()
+        cur = conn.cursor()
+        cur.execute('SELECT balance FROM wallet WHERE id = 1')
+        row = cur.fetchone()
+        if row:
+            bal = row['balance']
+        conn.close()
+    except Exception as e:
+        log_event(f"خطا در خواندن موجودی: {e}")
 
     txt = (
         f"📊 *تله‌متری زنده مارکت و رادار ۱۰ نماد*\n"
@@ -561,11 +567,9 @@ def handle_heartbeat(message):
 if __name__ == '__main__':
     init_db()
 
-    # ترد ۱: اجرای حلقه معاملات کوانت
     trade_thread = threading.Thread(target=trading_core_loop, daemon=True)
     trade_thread.start()
 
-    # ترد ۲: دریافت دستورات تلگرام با حذف آپدیت‌های معلق قبلی
     def start_telegram():
         try:
             bot.delete_webhook(drop_pending_updates=True)
@@ -579,6 +583,5 @@ if __name__ == '__main__':
 
     log_event("🟢 هسته مرکزی CryptoCash فعال و پایدار باقی ماند.")
     
-    # زنده نگه داشتن پروسس اصلی بدون اشغال پورت ۸۰۸۰
     while True:
         time.sleep(1)
